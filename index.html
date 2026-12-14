@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gestion des chatters</title>
+<style>
+:root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--txt:#e8eaf0;--mut:#8a92a3;--acc:#7c9cff;--ok:#3ccf91;--warn:#f0b429;--bad:#ff6b6b}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt)}
+header{display:flex;align-items:center;gap:16px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:17px;margin:0;margin-right:auto}
+nav{display:flex;gap:6px;flex-wrap:wrap}
+nav button{background:none;border:1px solid transparent;color:var(--mut);padding:7px 12px;border-radius:8px;cursor:pointer;font:inherit}
+nav button.on{color:var(--txt);border-color:var(--line);background:var(--panel)}
+main{padding:20px;max-width:1200px;margin:auto}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px;overflow-x:auto}
+h2{font-size:15px;margin:0 0 12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{color:var(--mut);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;align-items:end}
+label{display:flex;flex-direction:column;gap:4px;color:var(--mut);font-size:12px}
+input,select{background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px;font:inherit;min-width:0}
+button{font:inherit;cursor:pointer;border-radius:8px;padding:8px 12px}
+button.p{background:var(--acc);color:#0b0d12;border:0;font-weight:600}
+button.g{background:none;border:1px solid var(--line);color:var(--txt)}
+button.d{background:none;border:1px solid #4a2630;color:var(--bad)}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.actif{color:var(--ok)} .pause{color:var(--warn)} .inactif{color:var(--mut)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:16px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}
+.kpi .v{font-size:22px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}
+.kpi .l{color:var(--mut);font-size:12px}
+.mut{color:var(--mut)}
+.empty{color:var(--mut);padding:12px 0}
+@media(max-width:640px){th,td{padding:6px 4px;font-size:12px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Gestion des chatters</h1>
+  <nav>
+    <button data-v="dash" onclick="go('dash')">Tableau de bord</button>
+    <button data-v="plan" onclick="go('plan')">Planning</button>
+    <button data-v="saisie" onclick="go('saisie')">Saisie</button>
+    <button data-v="chatters" onclick="go('chatters')">Chatters</button>
+    <button data-v="creators" onclick="go('creators')">Créatrices</button>
+    <button data-v="data" onclick="go('data')">Données</button>
+  </nav>
+</header>
+<main id="main"></main>
+
+<script>
+const KEY = 'chatters-app-v1';
+const EUR = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+const today = () => new Date().toISOString().slice(0, 10);
+const nameOf = (arr, id) => esc(arr.find(x => x.id === id)?.nom ?? '—');
+
+let db = load();
+let view = 'dash';
+let period = today().slice(0, 7); // 'YYYY-MM' ou 'all'
+let editing = null;               // id du chatter en cours de modification
+
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(KEY));
+    if (d && d.chatters) return d;
+  } catch (e) {}
+  return { chatters: [], creators: [], shifts: [], entries: [] };
+}
+function save() {
+  localStorage.setItem(KEY, JSON.stringify(db));
+  render();
+}
+
+// Durée en heures entre deux "HH:MM", gère le passage minuit
+function hours(debut, fin) {
+  const [a, b] = [debut, fin].map(t => { const [h, m] = t.split(':').map(Number); return h + m / 60; });
+  let d = b - a;
+  if (d <= 0) d += 24;
+  return d;
+}
+const inP = d => period === 'all' || d.startsWith(period);
+
+function periodBar() {
+  return `<div class="row" style="margin-bottom:12px">
+    <label style="flex-direction:row;align-items:center;gap:8px">Période
+      <input type="month" value="${period === 'all' ? '' : period}" onchange="period=this.value||'all';render()">
+    </label>
+    <button class="g" onclick="period='all';render()">Tout</button>
+  </div>`;
+}
+
+function render() {
+  document.querySelectorAll('nav button').forEach(b => b.classList.toggle('on', b.dataset.v === view));
+  const views = { dash: vDash, plan: vPlan, saisie: vSaisie, chatters: vChatters, creators: vCreators, data: vData };
+  document.getElementById('main').innerHTML = views[view]();
+}
+function go(v) { view = v; editing = null; render(); }
+
+/* ---------- Tableau de bord ---------- */
+function stats() {
+  return db.chatters.map(c => {
+    const h = db.shifts.filter(s => s.chatterId === c.id && inP(s.date)).reduce((t, s) => t + hours(s.debut, s.fin), 0);
+    const en = db.entries.filter(e => e.chatterId === c.id && inP(e.date));
+    const msg = en.reduce((t, e) => t + (+e.messages || 0), 0);
+    const ventes = en.reduce((t, e) => t + (+e.ventes || 0), 0);
+    const paie = h * (+c.taux || 0) + ventes * (+c.commission || 0) / 100;
+    return { c, h, msg, ventes, paie };
+  });
+}
+function vDash() {
+  if (!db.chatters.length) return periodBar() + `<div class="empty">Ajoute d'abord des chatters dans l'onglet Chatters.</div>`;
+  const S = stats();
+  const T = S.reduce((a, s) => ({ h: a.h + s.h, msg: a.msg + s.msg, ventes: a.ventes + s.ventes, paie: a.paie + s.paie }), { h: 0, msg: 0, ventes: 0, paie: 0 });
+  return periodBar() + `
+  <div class="kpis">
+    <div class="kpi"><div class="l">Ventes</div><div class="v">${EUR(T.ventes)}</div></div>
+    <div class="kpi"><div class="l">Messages envoyés</div><div class="v">${T.msg}</div></div>
+    <div class="kpi"><div class="l">Heures planifiées</div><div class="v">${T.h.toFixed(1)} h</div></div>
+    <div class="kpi"><div class="l">Paie estimée</div><div class="v">${EUR(T.paie)}</div></div>
+  </div>
+  <div class="card"><table>
+    <tr><th>Chatter</th><th class="num">Heures</th><th class="num">Messages</th><th class="num">Ventes</th><th class="num">Ventes / h</th><th class="num">Paie estimée</th></tr>
+    ${S.map(s => `<tr><td>${esc(s.c.nom)}</td><td class="num">${s.h.toFixed(1)}</td><td class="num">${s.msg}</td><td class="num">${EUR(s.ventes)}</td><td class="num">${s.h ? EUR(s.ventes / s.h) : '—'}</td><td class="num">${EUR(s.paie)}</td></tr>`).join('')}
+  </table></div>
+  <p class="mut">Paie estimée = heures planifiées × taux horaire + ventes × commission. Les heures viennent du planning, pas d'un pointage réel.</p>`;
+}
+
+/* ---------- Planning ---------- */
+function vPlan() {
+  if (!db.chatters.length || !db.creators.length) return `<div class="empty">Ajoute au moins un chatter et une créatrice avant de planifier.</div>`;
+  const opts = arr => arr.map(x => `<option value="${x.id}">${esc(x.nom)}</option>`).join('');
+  const shifts = db.shifts.filter(s => inP(s.date)).sort((a, b) => a.date.localeCompare(b.date) || a.debut.localeCompare(b.debut));
+  return periodBar() + `
+  <div class="card"><h2>Ajouter un shift</h2>
+    <form class="grid" onsubmit="addShift(event)">
+      <label>Date<input type="date" name="date" required value="${today()}"></label>
+      <label>Début<input type="time" name="debut" required value="18:00"></label>
+      <label>Fin<input type="time" name="fin" required value="02:00"></label>
+      <label>Chatter<select name="chatterId">${opts(db.chatters)}</select></label>
+      <label>Créatrice<select name="creatorId">${opts(db.creators)}</select></label>
+      <div class="row"><button class="p">Ajouter</button></div>
+    </form>
+  </div>
+  <div class="card"><table>
+    <tr><th>Date</th><th>Horaires</th><th class="num">Durée</th><th>Chatter</th><th>Créatrice</th><th></th></tr>
+    ${shifts.map(s => `<tr><td>${s.date}</td><td>${s.debut} → ${s.fin}</td><td class="num">${hours(s.debut, s.fin).toFixed(1)} h</td><td>${nameOf(db.chatters, s.chatterId)}</td><td>${nameOf(db.creators, s.creatorId)}</td><td><button class="d" onclick="delItem('shifts','${s.id}')">Supprimer</button></td></tr>`).join('')}
+  </table>${shifts.length ? '' : '<div class="empty">Aucun shift sur cette période.</div>'}</div>`;
+}
+function addShift(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  if (f.debut === f.fin) return alert('Début et fin identiques.');
+  db.shifts.push({ id: uid(), date: f.date, debut: f.debut, fin: f.fin, chatterId: f.chatterId, creatorId: f.creatorId });
+  save();
+}
+
+/* ---------- Saisie journalière ---------- */
+function vSaisie() {
+  if (!db.chatters.length || !db.creators.length) return `<div class="empty">Ajoute des chatters et des créatrices d'abord.</div>`;
+  const opts = arr => arr.map(x => `<option value="${x.id}">${esc(x.nom)}</option>`).join('');
+  const rows = db.entries.filter(e => inP(e.date)).sort((a, b) => b.date.localeCompare(a.date));
+  return periodBar() + `
+  <div class="card"><h2>Saisir une journée</h2>
+    <form class="grid" onsubmit="addEntry(event)">
+      <label>Date<input type="date" name="date" required value="${today()}"></label>
+      <label>Chatter<select name="chatterId">${opts(db.chatters)}</select></label>
+      <label>Créatrice<select name="creatorId">${opts(db.creators)}</select></label>
+      <label>Messages envoyés<input type="number" name="messages" min="0" value="0"></label>
+      <label>Ventes (€)<input type="number" name="ventes" min="0" step="0.01" value="0"></label>
+      <div class="row"><button class="p">Enregistrer</button></div>
+    </form>
+  </div>
+  <div class="card"><table>
+    <tr><th>Date</th><th>Chatter</th><th>Créatrice</th><th class="num">Messages</th><th class="num">Ventes</th><th></th></tr>
+    ${rows.map(e => `<tr><td>${e.date}</td><td>${nameOf(db.chatters, e.chatterId)}</td><td>${nameOf(db.creators, e.creatorId)}</td><td class="num">${e.messages}</td><td class="num">${EUR(e.ventes)}</td><td><button class="d" onclick="delItem('entries','${e.id}')">Supprimer</button></td></tr>`).join('')}
+  </table>${rows.length ? '' : '<div class="empty">Aucune saisie sur cette période.</div>'}</div>`;
+}
+function addEntry(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  db.entries.push({ id: uid(), date: f.date, chatterId: f.chatterId, creatorId: f.creatorId, messages: parseInt(f.messages) || 0, ventes: parseFloat(f.ventes) || 0 });
+  save();
+}
+
+/* ---------- Chatters ---------- */
+function vChatters() {
+  const c = editing ? db.chatters.find(x => x.id === editing) : null;
+  return `
+  <div class="card"><h2>${c ? 'Modifier le chatter' : 'Ajouter un chatter'}</h2>
+    <form class="grid" onsubmit="saveChatter(event)">
+      <label>Nom<input name="nom" required value="${esc(c?.nom)}"></label>
+      <label>Statut<select name="statut">${['actif', 'pause', 'inactif'].map(s => `<option ${c?.statut === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
+      <label>Taux horaire (€)<input name="taux" type="number" step="0.5" min="0" value="${c?.taux ?? ''}"></label>
+      <label>Commission sur ventes (%)<input name="commission" type="number" step="0.5" min="0" max="100" value="${c?.commission ?? ''}"></label>
+      <label>Notes<input name="notes" value="${esc(c?.notes)}"></label>
+      <div class="row"><button class="p">${c ? 'Enregistrer' : 'Ajouter'}</button>${c ? '<button type="button" class="g" onclick="editing=null;render()">Annuler</button>' : ''}</div>
+    </form>
+  </div>
+  <div class="card"><table>
+    <tr><th>Nom</th><th>Statut</th><th class="num">Taux/h</th><th class="num">Commission</th><th>Notes</th><th></th></tr>
+    ${db.chatters.map(x => `<tr><td>${esc(x.nom)}</td><td class="${x.statut}">● ${esc(x.statut)}</td><td class="num">${x.taux ? EUR(x.taux) : '—'}</td><td class="num">${x.commission ? x.commission + ' %' : '—'}</td><td class="mut">${esc(x.notes)}</td><td class="row"><button class="g" onclick="editing='${x.id}';render()">Modifier</button><button class="d" onclick="delChatter('${x.id}')">Supprimer</button></td></tr>`).join('')}
+  </table>${db.chatters.length ? '' : '<div class="empty">Aucun chatter.</div>'}</div>`;
+}
+function saveChatter(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  const data = { nom: f.nom.trim(), statut: f.statut, taux: parseFloat(f.taux) || 0, commission: parseFloat(f.commission) || 0, notes: f.notes.trim() };
+  if (!data.nom) return;
+  if (editing) { Object.assign(db.chatters.find(x => x.id === editing), data); editing = null; }
+  else db.chatters.push({ id: uid(), ...data });
+  save();
+}
+function delChatter(id) {
+  const c = db.chatters.find(x => x.id === id);
+  if (!confirm(`Supprimer ${c.nom} ? Ses shifts et saisies seront aussi supprimés.`)) return;
+  db.chatters = db.chatters.filter(x => x.id !== id);
+  db.shifts = db.shifts.filter(s => s.chatterId !== id);
+  db.entries = db.entries.filter(e => e.chatterId !== id);
+  save();
+}
+
+/* ---------- Créatrices ---------- */
+function vCreators() {
+  return `
+  <div class="card"><h2>Ajouter une créatrice</h2>
+    <form class="grid" onsubmit="addCreator(event)">
+      <label>Nom<input name="nom" required></label>
+      <label>Plateforme<input name="plateforme" placeholder="OnlyFans, Fanvue…"></label>
+      <div class="row"><button class="p">Ajouter</button></div>
+    </form>
+  </div>
+  <div class="card"><table>
+    <tr><th>Nom</th><th>Plateforme</th><th></th></tr>
+    ${db.creators.map(c => `<tr><td>${esc(c.nom)}</td><td class="mut">${esc(c.plateforme)}</td><td><button class="d" onclick="delCreator('${c.id}')">Supprimer</button></td></tr>`).join('')}
+  </table>${db.creators.length ? '' : '<div class="empty">Aucune créatrice.</div>'}</div>`;
+}
+function addCreator(e) {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  if (!f.nom.trim()) return;
+  db.creators.push({ id: uid(), nom: f.nom.trim(), plateforme: f.plateforme.trim() });
+  save();
+}
+function delCreator(id) {
+  const c = db.creators.find(x => x.id === id);
+  if (!confirm(`Supprimer ${c.nom} ? Ses shifts et saisies seront aussi supprimés.`)) return;
+  db.creators = db.creators.filter(x => x.id !== id);
+  db.shifts = db.shifts.filter(s => s.creatorId !== id);
+  db.entries = db.entries.filter(e => e.creatorId !== id);
+  save();
+}
+
+/* ---------- Suppression générique ---------- */
+function delItem(list, id) {
+  if (!confirm('Supprimer cette ligne ?')) return;
+  db[list] = db[list].filter(x => x.id !== id);
+  save();
+}
+
+/* ---------- Données ---------- */
+function vData() {
+  return `<div class="card"><h2>Sauvegarde</h2>
+    <p class="mut">Les données sont stockées dans ce navigateur (localStorage). Exporte un fichier de sauvegarde régulièrement.</p>
+    <div class="row">
+      <button class="p" onclick="exportData()">Exporter (JSON)</button>
+      <label class="g" style="cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:8px 12px;color:var(--txt)">Importer
+        <input type="file" accept="application/json" hidden onchange="importData(event)">
+      </label>
+      <button class="d" onclick="resetData()">Tout effacer</button>
+    </div></div>`;
+}
+function exportData() {
+  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `chatters-${today()}.json`;
+  a.click();
+}
+function importData(ev) {
+  const file = ev.target.files[0];
+  if (!file) return;
+  file.text().then(t => {
+    const d = JSON.parse(t);
+    if (!d.chatters || !d.creators || !d.shifts || !d.entries) throw new Error('format');
+    db = d; save(); alert('Import réussi.');
+  }).catch(() => alert('Fichier invalide.'));
+}
+function resetData() {
+  if (!confirm('Effacer toutes les données ?')) return;
+  db = { chatters: [], creators: [], shifts: [], entries: [] };
+  save();
+}
+
+render();
+</script>
+</body>
+</html>
